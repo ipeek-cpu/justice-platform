@@ -21,3 +21,12 @@ AUDIT.md
 # macOS cruft
 .DS_Store
 **/.DS_Store
+
+# Secure pipeline (Phase 0): raw docs, token maps, and outputs NEVER enter the repo.
+# Committed fixtures live only in test-docs/fixtures/ (synthetic, fake values).
+secure-pipeline-data/
+test-docs/local/
+test-docs/generated/
+apps/justice-agent/bin/
+*.sparseimage
+*.wsp1

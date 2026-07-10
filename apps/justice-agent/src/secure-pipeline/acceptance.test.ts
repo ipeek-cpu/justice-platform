@@ -154,8 +154,7 @@ describe('acceptance: D1-D2 hard rules', () => {
     const savedFetch = globalThis.fetch;
     const savedHttp = { request: http.request, get: http.get };
     const savedHttps = { request: https.request, get: https.get };
-    // @ts-expect-error deliberate trap
-    globalThis.fetch = trap('fetch');
+    globalThis.fetch = trap('fetch') as never;
     http.request = trap('http.request') as never;
     http.get = trap('http.get') as never;
     https.request = trap('https.request') as never;

@@ -61,14 +61,14 @@ fi
 # container is still the boot disk. APFS synthesized disks are mapped to their
 # physical stores first.
 physical_disk_for_path() {
-  local dev whole plist
+  local dev whole stores
   dev="$(df -P "$1" | tail -1 | awk '{print $1}')"
-  whole="$(diskutil info -plist "$dev" | plutil -extract ParentWholeDisk raw - 2>/dev/null || true)"
+  # NB: plutil needs an explicit '-o -'; without it, '-extract ... -' writes
+  # a file literally named '-' in the CWD instead of printing to stdout.
+  whole="$(diskutil info -plist "$dev" | plutil -extract ParentWholeDisk raw -o - - 2>/dev/null || true)"
   [[ -n "$whole" ]] || { echo "unknown"; return; }
   # APFS: resolve the synthesized whole disk to its physical store(s).
-  plist="$(diskutil info -plist "$whole")"
-  local stores
-  stores="$(echo "$plist" | plutil -extract APFSPhysicalStores json - 2>/dev/null || true)"
+  stores="$(diskutil info -plist "$whole" | plutil -extract APFSPhysicalStores json -o - - 2>/dev/null || true)"
   if [[ -n "$stores" && "$stores" != "null" ]]; then
     echo "$stores" | /usr/bin/python3 -c 'import json,sys,re; print(",".join(sorted({re.sub(r"s\d+$","",d["APFSPhysicalStore"]) for d in json.load(sys.stdin)})))'
   else

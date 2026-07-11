@@ -48,7 +48,7 @@ function arg(name: string): string | undefined {
 }
 const flag = (name: string): boolean => process.argv.includes(`--${name}`);
 
-const SUPPORTED = /\.(pdf|png|jpe?g|heic|eml|txt|docx)$/i;
+const SUPPORTED = /\.(pdf|png|jpe?g|heic|eml|txt|md|docx)$/i;
 const sha256File = (path: string) => createHash('sha256').update(readFileSync(path)).digest('hex');
 
 function collectInputs(): string[] {
@@ -77,9 +77,13 @@ function collectInputs(): string[] {
     throw new Error(`refusing to run: ${prereg.length} input path(s) match the sealed prereg pattern`);
   }
 
+  // Junk is always dropped; the extension filter applies only to folder mode —
+  // a manifest is an explicit, human-confirmed list (extension-less text files
+  // are sniffed by ingest and binary ones fail loudly there).
   files = files.filter((f) => {
     const name = basename(f);
-    return SUPPORTED.test(name) && !name.startsWith('~$') && name !== '.DS_Store';
+    if (name.startsWith('~$') || name === '.DS_Store') return false;
+    return manifestPath ? true : SUPPORTED.test(name);
   });
   const missing = files.filter((f) => !existsSync(f) || !statSync(f).isFile());
   if (missing.length > 0) throw new Error(`${missing.length} manifest path(s) missing or not files`);

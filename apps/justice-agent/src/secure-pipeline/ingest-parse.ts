@@ -79,11 +79,24 @@ const EXT_TO_FORMAT: Record<string, SecureDocFormat> = {
   '.heic': 'heic',
   '.eml': 'eml',
   '.txt': 'txt',
+  '.md': 'txt', // markdown ingests as plain text
   '.docx': 'docx',
 };
 
+/**
+ * Extension-less/unknown files (real case folders contain them) are sniffed:
+ * plain UTF-8 text with no NUL bytes ingests as 'txt'; anything binary still
+ * throws. Deterministic — a pure function of the file bytes.
+ */
+function sniffText(filePath: string): SecureDocFormat | null {
+  const head = readFileSync(filePath).subarray(0, 4096);
+  if (head.length === 0) return null;
+  if (head.includes(0)) return null; // NUL byte → binary
+  return 'txt';
+}
+
 export function detectFormat(filePath: string): SecureDocFormat {
-  const format = EXT_TO_FORMAT[extname(filePath).toLowerCase()];
+  const format = EXT_TO_FORMAT[extname(filePath).toLowerCase()] ?? sniffText(filePath);
   if (!format) {
     throw new Error(`Unsupported document format: "${extname(filePath)}" (${basename(filePath)})`);
   }

@@ -51,12 +51,15 @@ de-identified docs ──► extraction.ts (versioned prompt + forced tool schem
   the model returns FACTS only (element, statement, verbatim quote, doc, page,
   directness); the validator locates quotes deterministically and computes
   char offsets/pages locally; unlocatable facts are dropped, never repaired.
-- `score-elements.ts` — pure deterministic rubric (`r1.0.0-d4`): merit elements
+- `score-elements.ts` — pure deterministic rubric (`r1.1.0-d4`): merit elements
   score on fact EXISTENCE (never counts — more documents can never inflate
-  merit); evidence_quality from record-level signals (0–8 points); tier
-  thresholds mirror WS7 (`trueCount ≥5 strong / ≥3 solid / else long_shot`).
-  `determinations.json` carries no timestamps — determinism (A3) is a byte
-  comparison of that file.
+  merit); every determination surface (score, basis, citation) depends only on
+  stable features (existence + primary citations, never raw fact counts);
+  evidence_quality from determination-level signals (corroboration/
+  directness-coverage/fidelity, 0–7 points; extraction hygiene is reported,
+  not scored); tier thresholds mirror WS7 (`trueCount ≥5 strong / ≥3 solid /
+  else long_shot`). `determinations.json` carries no timestamps — determinism
+  (A3) is a byte comparison of that file.
 - `dockit/` — small Swift CLI wrapping macOS PDFKit (text layer) and the Vision
   framework (OCR); also renders synthetic test fixtures. No third-party code.
 

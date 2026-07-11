@@ -256,22 +256,29 @@ export interface ExtractionArtifact {
 
 export interface ElementDetermination {
   score: 'true' | 'partial' | 'false';
-  /** One-line deterministic template — counts and citation refs, no free prose. */
+  /** One-line deterministic template — no counts, no free prose. */
   basis: string;
+  /**
+   * LINE-SNAPPED bounds of the primary evidence (the full line(s) of the deid
+   * text containing the primary fact's quote) — line bounds are a document
+   * property, so same-evidence citations are stable even when quote spans
+   * jitter between temperature-0 runs.
+   */
   citation: FactCitation | null;
 }
 
 /**
  * The determinism-compared output: byte-identical across runs of the same doc
- * set. NO timestamps; key order is construction order (fixed ELEMENT_ORDER).
+ * set. NO timestamps, and no raw-fact-set hashes (fact sets jitter benignly
+ * between temperature-0 runs; the artifact and run-meta carry that linkage);
+ * key order is construction order (fixed ELEMENT_ORDER).
  */
 export interface CaseDeterminations {
   schema_version: 'determinations@1';
   rubric_version: string;
   case_id: string;
+  /** Hash of the INPUT payload (stable across runs of the same doc set). */
   extraction_payload_sha256: string;
-  /** SHA-256 of the canonical JSON of facts[] — ties determinations to the artifact. */
-  facts_sha256: string;
   elements: Record<ElementKey, ElementDetermination>;
   true_count: number;
   partial_count: number;

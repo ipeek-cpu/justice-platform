@@ -28,7 +28,7 @@ import type {
 } from '@justice/shared-types';
 import type { EgressRequest, GatewayResponse, GatewaySendSpec } from './egress-gateway';
 
-export const PROMPT_REF = 'six-element-extraction@1.0.0';
+export const PROMPT_REF = 'six-element-extraction@1.3.0';
 
 export const ELEMENT_ORDER: readonly ElementKey[] = [
   'protected_activity',
@@ -57,13 +57,23 @@ Extract facts for exactly these six element categories:
 5. calculable_damages — quantifiable loss inputs: pay rates, salary figures, hours, employment dates, benefits, severance amounts, or out-of-pocket amounts.
 6. evidence_quality — facts about the record itself: which documents exist (agreements, letters, reviews, pay records), whether they are signed or dated, and what they corroborate.
 
-Hard rules:
+Extraction procedure (follow exactly):
+- Work through the six elements IN THE ORDER LISTED. For each element, scan every document from first to last and report the FIRST clearly-supporting statements you encounter, in document order, stopping after 3 facts for that element. The first clear support wins — never skip an earlier clear statement in favor of a later or "better" one.
+- A statement that clearly supports MORE THAN ONE element MUST be reported once under EACH element it supports. Never assign a statement to only its "best" element.
 - Extract only facts explicitly supported by the document text. Omit anything uncertain. Never fabricate.
-- verbatim_quote MUST be an exact contiguous substring of ONE page, copied character-for-character, including any bracketed tokens, between ${QUOTE_MIN} and ${QUOTE_MAX} characters. Prefer short, decisive quotes.
+
+Field rules:
+- verbatim_quote MUST be an exact contiguous substring of ONE page, copied character-for-character, including any bracketed tokens, between ${QUOTE_MIN} and ${QUOTE_MAX} characters. Use the SHORTEST quote that fully supports the fact.
 - statement is ONE neutral sentence of at most 200 characters paraphrasing the fact. No conclusions, no opinions, no legal judgments.
-- directness: "direct" when the quote itself states the elemental fact; "circumstantial" when the fact is a reasonable inference from the quote.
+- directness is decided by this rule and no other: "direct" ONLY when the quote, read entirely on its own, states the element fact outright. If establishing the fact requires combining the quote with timing, with other sentences, or with any background assumption, it is "circumstantial". WHEN IN DOUBT, ALWAYS use "circumstantial".
+- Special rule for causal_connection: "direct" ONLY when the quote itself explicitly attributes the adverse action to the protected activity (wording like "because of", "due to", "as a result of", "in retaliation for"). A sequence of events, a suspicious timeline, or cause and effect stated across separate sentences is ALWAYS "circumstantial", even when stated in one sentence.
+  Examples of the rule (generic, not from these documents):
+  - "I am writing to report unpaid overtime" → direct protected_activity.
+  - A complaint email dated before a termination letter → circumstantial causal_connection (the link needs the two dates combined).
+  - "HR confirmed receipt of your complaint" → direct employer_knowledge.
+  - "Your employment ends effective Friday" → direct adverse_action.
+  - An annual salary figure on an offer letter → direct calculable_damages.
 - page is the 1-based page number the quote appears on, as marked in the input.
-- List facts in document order (documents as presented, then position within the document). At most 8 facts per element.
 - You do not score, rank, or conclude anything. Facts only.`;
 
 const TOOL_NAME = 'record_extraction';

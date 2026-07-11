@@ -33,7 +33,13 @@ import type { CaseSeed } from '@justice/shared-types';
 import { runSecurePipeline } from '../pipeline';
 import { TokenMap } from '../token-map';
 import { resolveModelId, sendThroughGateway } from '../egress-gateway';
-import { buildEgressRequest, buildExtractionSpec, buildArtifact, validateExtraction } from '../extraction';
+import {
+  buildEgressRequest,
+  buildExtractionSpec,
+  buildArtifact,
+  canonicalFactsSha256,
+  validateExtraction,
+} from '../extraction';
 import { RUBRIC_VERSION, scoreElements, serializeDeterminations } from '../score-elements';
 
 function arg(name: string): string | undefined {
@@ -152,7 +158,7 @@ async function main() {
     validation,
     now: () => new Date(),
   });
-  const determinations = scoreElements(artifact, provenance);
+  const determinations = scoreElements(artifact, provenance, docs);
 
   // ── 5. run dir (all artifacts OUTSIDE the repo) ──
   const stampBase = startedAt.replace(/[:.]/g, '-');
@@ -180,6 +186,7 @@ async function main() {
         usage: response.usage,
         node_version: process.version,
         facts: artifact.facts.length,
+        facts_sha256: canonicalFactsSha256(artifact.facts),
         dropped: artifact.dropped.length,
         validation_notes: artifact.validation_notes.length,
       },

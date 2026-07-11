@@ -73,7 +73,7 @@ describe('extraction spec assembly (deterministic)', () => {
 
   it('buildEgressRequest carries the versioned prompt_ref and sorted docs', () => {
     const req = buildEgressRequest('TEST-0001', DOCS);
-    expect(req.prompt_ref).toBe('six-element-extraction@1.0.0');
+    expect(req.prompt_ref).toBe('six-element-extraction@1.3.0');
     expect(req.documents.map((d) => d.doc_id)).toEqual(['aaaa000011112222', 'bbbb000011112222']);
   });
 });

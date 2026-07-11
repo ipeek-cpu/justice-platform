@@ -81,18 +81,20 @@ let deid: DeidentifiedDocument;
 let request: EgressRequest;
 let modelId: string;
 
-describe.runIf(LIVE)('LIVE: gateway smoke + canary (fixtures only)', () => {
-  beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'wsp-live-'));
-    seed = loadCaseSeed();
-    tokenMap = await TokenMap.open(seed.case_id, { dataDir, keyProvider: KEY, now: () => new Date() });
-    const redactor = new Redactor(seed, tokenMap);
-    const narrative = readFileSync(join(FIXTURES, 'seeded-pii.txt'), 'utf8');
-    deid = redactor.redactDocument('feedfacecafebeef', narrative);
-    request = { case_id: seed.case_id, documents: [deid], prompt_ref: 'live-smoke@1' };
-    modelId = resolveModelId(); // hard-fails without doppler-injected BEDROCK_MODEL_ID
-  });
+// File-level setup so every LIVE describe (and -t filtered runs) shares it.
+beforeAll(async () => {
+  if (!LIVE) return;
+  dataDir = mkdtempSync(join(tmpdir(), 'wsp-live-'));
+  seed = loadCaseSeed();
+  tokenMap = await TokenMap.open(seed.case_id, { dataDir, keyProvider: KEY, now: () => new Date() });
+  const redactor = new Redactor(seed, tokenMap);
+  const narrative = readFileSync(join(FIXTURES, 'seeded-pii.txt'), 'utf8');
+  deid = redactor.redactDocument('feedfacecafebeef', narrative);
+  request = { case_id: seed.case_id, documents: [deid], prompt_ref: 'live-smoke@1' };
+  modelId = resolveModelId(); // hard-fails without doppler-injected BEDROCK_MODEL_ID
+});
 
+describe.runIf(LIVE)('LIVE: gateway smoke + canary (fixtures only)', () => {
   it('smoke: one clean fixture payload → sent, tool_use, usage > 0', async () => {
     const windowStart = new Date().toISOString();
     const spec: GatewaySendSpec = {
@@ -188,6 +190,7 @@ describe.runIf(LIVE)('LIVE: determinism 3× (A3) — fixture doc set', () => {
     const determinationRuns: string[] = [];
     const factsHashes: string[] = [];
     const elementsOnly: string[] = [];
+    const scoreVectors: string[] = [];
     for (let i = 0; i < 3; i++) {
       const req = buildEgressRequest(seed.case_id, [deid]);
       const spec = buildExtractionSpec([deid]);
@@ -200,10 +203,28 @@ describe.runIf(LIVE)('LIVE: determinism 3× (A3) — fixture doc set', () => {
         validation,
         now: () => new Date(),
       });
-      const det = scoreElements(artifact, prov);
+      const det = scoreElements(artifact, prov, [deid]);
       determinationRuns.push(serializeDeterminations(det));
       factsHashes.push(canonicalFactsSha256(validation.facts));
       elementsOnly.push(JSON.stringify({ elements: det.elements, tier: det.tier }));
+
+      // Content-safe diagnostics: per-element score, direct/circumstantial
+      // counts, and the snapped primary ref (enums, integers and offsets only
+      // — never statements or quotes).
+      const vector = Object.entries(det.elements)
+        .map(([k, v]) => {
+          const d = validation.facts.filter((f) => f.element === k && f.directness === 'direct').length;
+          const c = validation.facts.filter(
+            (f) => f.element === k && f.directness === 'circumstantial'
+          ).length;
+          const ref = v.citation
+            ? `@${v.citation.doc_id.slice(0, 4)}:${v.citation.char_start}-${v.citation.char_end}`
+            : '@none';
+          return `${k}=${v.score}(d${d}/c${c})${ref}`;
+        })
+        .join(' ');
+      scoreVectors.push(vector);
+      console.log(`[live-determinism] run${i + 1}: ${vector} tier=${det.tier}`);
     }
 
     const distinctFull = new Set(determinationRuns).size;

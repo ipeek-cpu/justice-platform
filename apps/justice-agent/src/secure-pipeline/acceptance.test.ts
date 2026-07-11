@@ -189,7 +189,8 @@ describe('acceptance: D1-D2 hard rules', () => {
           validation,
           now: CLOCK,
         }),
-        result.documents.map((d) => ({ doc_id: d.custody.doc_id, pages: d.pages }))
+        result.documents.map((d) => ({ doc_id: d.custody.doc_id, pages: d.pages })),
+        docs
       );
       expect(determinations.tier).toBe('long_shot'); // empty extraction scores nothing
     } finally {

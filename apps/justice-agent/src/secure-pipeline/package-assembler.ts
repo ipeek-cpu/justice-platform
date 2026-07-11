@@ -90,11 +90,14 @@ function resolveCitations(det: CaseDeterminations, artifact: ExtractionArtifact)
         `element "${element}" cites doc ${c.doc_id}, absent from the extraction artifact`
       );
     }
-    // A determination citation must trace to at least one verified fact of the
-    // same element on the same document and page (page-granular by rubric).
-    const supporting = (factsByElement.get(element) ?? []).some(
-      (f) => f.citation.doc_id === c.doc_id && f.citation.page === c.page
-    );
+    // Merit-element citations must trace to a verified fact OF THAT ELEMENT on
+    // the same document and page (page-granular by rubric). evidence_quality's
+    // citation is deliberately borrowed from the first merit primary (eq facts
+    // score zero), so it only needs to trace to SOME verified fact at that
+    // location — which is exactly the corroborating primary it points to.
+    const isMerit = MERIT_ELEMENTS.includes(element as ElementKey);
+    const pool = isMerit ? (factsByElement.get(element) ?? []) : artifact.facts;
+    const supporting = pool.some((f) => f.citation.doc_id === c.doc_id && f.citation.page === c.page);
     if (!supporting) {
       throw new PackageAssemblyError(
         `element "${element}" citation (${c.doc_id} p${c.page}) resolves to no verified fact in the artifact`
@@ -402,4 +405,28 @@ export function assemblePackage(input: AssembleInput): CasePackageV2 {
 /** Canonical JSON — stable key order, trailing newline. */
 export function serializePackage(pkg: CasePackageV2): string {
   return JSON.stringify(pkg, null, 2) + '\n';
+}
+
+/**
+ * The DOCUMENT-DERIVED text of a package, for the belt-and-suspenders
+ * de-identification re-scan. Excludes fixed system metadata (the case_id
+ * label, model/prompt/template/rubric ids, the constant disclaimer / options /
+ * assumptions) — those are operator/system strings we control, and scanning
+ * them only yields false positives (a version string like `x@1.4.0` looks like
+ * an email; a case_id that embeds an operator-chosen label). A real PII or
+ * token-map leak would surface in this fact-derived content.
+ */
+export function documentDerivedSurface(pkg: CasePackageV2): string {
+  const parts: string[] = [pkg.situation_summary];
+  if (pkg.risk_banner) parts.push(pkg.risk_banner);
+  for (const r of pkg.scorecard) parts.push(r.basis);
+  // Statute applicability lines are fact-derived (matched conduct tags); case
+  // law + statute NAMES are public Tier-1 data (excluded — their structure
+  // trips redaction detectors on public strings, e.g. "138 S. Ct. 767").
+  for (const s of pkg.statutes) parts.push(...s.applicability);
+  parts.push(pkg.damages.basis, ...pkg.damages.figures_on_record);
+  parts.push(...pkg.arguing_points);
+  for (const f of pkg.risk_flags) parts.push(f.text);
+  parts.push(...pkg.evidence_inventory.have, ...pkg.evidence_inventory.missing, ...pkg.evidence_inventory.obtainable);
+  return parts.join('\n');
 }

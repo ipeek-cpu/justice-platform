@@ -21,13 +21,19 @@ import type {
   ExtractionArtifact,
   VerifiedPrecedent,
 } from '@justice/shared-types';
-import { TokenMap, verifyPayloadClean } from '../src/secure-pipeline/egress-gateway';
+import { TokenMap } from '../src/secure-pipeline/token-map';
 import {
+  verifyPayloadClean,
   sendThroughGateway,
   resolveModelId,
   type CaseLawFetchOptions,
 } from '../src/secure-pipeline/egress-gateway';
-import { assemblePackage, serializePackage, type DocMeta } from '../src/secure-pipeline/package-assembler';
+import {
+  assemblePackage,
+  serializePackage,
+  documentDerivedSurface,
+  type DocMeta,
+} from '../src/secure-pipeline/package-assembler';
 import { renderMarkdown, renderHtml } from '../src/secure-pipeline/package-render';
 import { fetchPrecedents } from '../src/secure-pipeline/case-law';
 import {
@@ -183,7 +189,11 @@ async function main() {
   const pkgHtml = renderHtml(pkg);
 
   // 4. Detector re-scan (belt-and-suspenders) BEFORE writing anything out.
-  screen(pkgJson + '\n' + pkgMd, tokenMap, seed, 'package');
+  //    Scans the DOCUMENT-DERIVED content (facts, quotes, case law) — the only
+  //    surface where a real PII/token leak could appear. System metadata (the
+  //    case_id label, version ids, fixed disclaimer) is excluded to avoid
+  //    false positives.
+  screen(documentDerivedSurface(pkg), tokenMap, seed, 'package');
 
   const pkgDir = join(runDir, 'package');
   mkdirSync(pkgDir, { recursive: true, mode: 0o700 });

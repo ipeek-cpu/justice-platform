@@ -43,9 +43,14 @@ const fact = (over: Record<string, unknown> = {}) => ({
   verbatim_quote: 'reported the billing concern',
   doc_id: 'aaaa000011112222',
   page: 1,
+  char_start: 36,
+  char_end: 64,
   directness: 'direct',
   ...over,
 });
+
+// Page 2 of DOC_A starts just past the form feed.
+const P2_START = DOC_A.text.indexOf('\f') + 1;
 
 describe('extraction spec assembly (deterministic)', () => {
   it('frames documents in doc_id order with page markers, byte-identically', () => {
@@ -60,7 +65,9 @@ describe('extraction spec assembly (deterministic)', () => {
       a.user.indexOf('doc_id="bbbb000011112222"')
     );
     expect(a.user).toContain('pages="2"');
-    expect(a.user).toContain('<page n="2">');
+    // Page markers advertise their char ranges (offset-fallback anchoring).
+    expect(a.user).toContain('<page n="1" char_start="0"');
+    expect(a.user).toContain(`<page n="2" char_start="${P2_START}"`);
   });
 
   it('injects the actual doc ids into the tool schema enum', () => {
@@ -73,7 +80,7 @@ describe('extraction spec assembly (deterministic)', () => {
 
   it('buildEgressRequest carries the versioned prompt_ref and sorted docs', () => {
     const req = buildEgressRequest('TEST-0001', DOCS);
-    expect(req.prompt_ref).toBe('six-element-extraction@1.3.0');
+    expect(req.prompt_ref).toBe('six-element-extraction@1.4.0');
     expect(req.documents.map((d) => d.doc_id)).toEqual(['aaaa000011112222', 'bbbb000011112222']);
   });
 });
@@ -116,7 +123,7 @@ describe('validator ladder', () => {
     const { facts, dropped } = validateExtraction(
       {
         facts: [
-          fact({ verbatim_quote: 'this text appears nowhere in any document' }),
+          fact({ verbatim_quote: 'this text appears nowhere in any document', char_start: -1, char_end: -1 }),
           fact({ doc_id: 'ffff000000000000' }),
           fact({ element: 'vibes' }),
           fact({ directness: 'somewhat' }),
@@ -141,6 +148,48 @@ describe('validator ladder', () => {
     ]);
     // Drop details carry indexes/lengths only — never document text.
     for (const d of dropped) expect(d.detail).not.toContain('billing');
+  });
+
+  it('offset fallback: unlocatable quote with in-page offsets is accepted with the ACTUAL text', () => {
+    const gibberish = fact({
+      element: 'employer_knowledge',
+      verbatim_quote: 'paraphrased text that never matches the page verbatim',
+      page: 2,
+      char_start: P2_START + 4,
+      char_end: P2_START + 30,
+    });
+    const { facts, dropped, validation_notes } = validateExtraction({ facts: [gibberish] }, DOCS);
+    expect(dropped).toEqual([]);
+    expect(facts.length).toBe(1);
+    // The stored quote is the real document text at the model's offsets —
+    // hallucinated wording cannot enter the artifact.
+    expect(facts[0].quote).toBe(DOC_A.text.slice(P2_START + 4, P2_START + 30));
+    expect(facts[0].citation).toMatchObject({ page: 2, char_start: P2_START + 4, char_end: P2_START + 30 });
+    expect(validation_notes.some((n) => n.includes('offset-verified'))).toBe(true);
+  });
+
+  it('offset fallback: offsets outside the claimed page are still dropped', () => {
+    const wrongPage = fact({
+      verbatim_quote: 'paraphrased text that never matches the page verbatim',
+      page: 2,
+      char_start: 4, // page 1 territory, page 2 claimed
+      char_end: 30,
+    });
+    const { facts, dropped } = validateExtraction({ facts: [wrongPage] }, DOCS);
+    expect(facts).toEqual([]);
+    expect(dropped[0].reason).toBe('quote_not_found');
+  });
+
+  it('offset fallback: absurdly wide offset spans are rejected', () => {
+    const wide = fact({
+      verbatim_quote: 'paraphrased text that never matches the page verbatim',
+      page: 1,
+      char_start: 0,
+      char_end: 700, // > QUOTE_MAX * 2 — but also beyond page 1; use in-page doc
+      doc_id: 'bbbb000011112222',
+    });
+    const { dropped } = validateExtraction({ facts: [wide] }, [DOC_B]);
+    expect(['quote_too_long', 'quote_not_found']).toContain(dropped[0].reason);
   });
 
   it('rejects quotes that span a page boundary', () => {

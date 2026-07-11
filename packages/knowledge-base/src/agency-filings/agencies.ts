@@ -69,3 +69,19 @@ export const AGENCY_EEOC: AgencyOption = {
     { field: 'employerSize', operator: 'gte', value: 15, description: 'Employer has 15+ employees' },
   ],
 };
+
+// SOX §806 retaliation complaints are filed with OSHA (DOL); Dodd-Frank §922
+// whistleblower matters run through the SEC's Office of the Whistleblower.
+export const AGENCY_SEC: AgencyOption = {
+  name: 'U.S. Securities and Exchange Commission — Office of the Whistleblower',
+  acronym: 'SEC-OWB',
+  url: 'https://www.sec.gov/whistleblower',
+  claimType: 'Securities-law whistleblower tip / anti-retaliation (Dodd-Frank §922)',
+  timeLimitDays: 2190, // 6-yr outer limit for the §21F(h) private retaliation action (attorney to confirm accrual)
+  timeLimitDescription:
+    'Dodd-Frank §922 retaliation suits run directly in federal court (no administrative exhaustion); limitations period is attorney-reviewed (commonly analyzed as up to 6 years). ATTORNEY-REVIEW-PENDING.',
+  callerCanSelfFile: true,
+  applicabilityConditions: [
+    { field: 'situationTags', operator: 'includes', value: 'securities', description: 'Report concerns securities-law violations' },
+  ],
+};

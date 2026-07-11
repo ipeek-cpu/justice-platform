@@ -8,12 +8,18 @@
 // Design decisions (A3 determinism):
 //   - Documents are framed in doc_id-sorted order with explicit per-page
 //     markers derived from the de-identified text's form feeds.
-//   - The model cites doc_id + a VERBATIM quote (+ a claimed page). Models are
-//     unreliable at character offsets, so the validator locates the quote
-//     deterministically and computes char offsets and the page LOCALLY; the
-//     model's page claim is only cross-checked. Facts whose quotes cannot be
-//     located are dropped (fail-conservative — a dropped fact can only lower
-//     scores, never raise them).
+//   - The model cites doc_id + a VERBATIM quote + a claimed page + char
+//     offsets. Quote relocation remains the PRIMARY verification (strongest —
+//     offsets are then computed locally). When a quote cannot be relocated
+//     (verbatim copying degrades over very long payloads), the OFFSET
+//     FALLBACK applies (prompt 1.4.0, operator decision D5/path-b): page
+//     markers in the framing advertise their char ranges, and a fact whose
+//     model-supplied offsets fall inside its claimed page's advertised range
+//     is accepted with the ACTUAL document text at those offsets as its quote
+//     — hallucinated text still cannot enter the artifact; the residual risk
+//     is a mis-anchored span within the correct page, which page-granular
+//     determination citations already absorb. Facts failing both rungs are
+//     dropped (fail-conservative — drops can only lower scores).
 //   - The model extracts FACTS ONLY. It never scores; scoring is a pure local
 //     function over the validated artifact (score-elements.ts).
 
@@ -28,7 +34,7 @@ import type {
 } from '@justice/shared-types';
 import type { EgressRequest, GatewayResponse, GatewaySendSpec } from './egress-gateway';
 
-export const PROMPT_REF = 'six-element-extraction@1.3.0';
+export const PROMPT_REF = 'six-element-extraction@1.4.0';
 
 export const ELEMENT_ORDER: readonly ElementKey[] = [
   'protected_activity',
@@ -74,6 +80,7 @@ Field rules:
   - "Your employment ends effective Friday" → direct adverse_action.
   - An annual salary figure on an offer letter → direct calculable_damages.
 - page is the 1-based page number the quote appears on, as marked in the input.
+- char_start and char_end are the character offsets of your quote within the document's raw text. Every <page> tag advertises its own char range (char_start/char_end attributes); your offsets MUST fall inside the range advertised by the page you cite. If you are unsure of the exact offsets, give your best estimate INSIDE the correct page's advertised range.
 - You do not score, rank, or conclude anything. Facts only.`;
 
 const TOOL_NAME = 'record_extraction';
@@ -103,9 +110,10 @@ function buildUserMessage(docs: DeidentifiedDocument[]): string {
   ];
   for (const doc of sortedDocs(docs)) {
     const pages = docPages(doc.text);
+    const ranges = pageRanges(doc.text);
     parts.push(`<document doc_id="${doc.doc_id}" pages="${pages.length}">`);
     pages.forEach((pageText, i) => {
-      parts.push(`<page n="${i + 1}">`);
+      parts.push(`<page n="${i + 1}" char_start="${ranges[i].start}" char_end="${ranges[i].end}">`);
       parts.push(pageText);
       parts.push('</page>');
     });
@@ -137,14 +145,27 @@ function buildToolSchema(docs: DeidentifiedDocument[]): object {
             },
             doc_id: { type: 'string', enum: sortedDocs(docs).map((d) => d.doc_id) },
             page: { type: 'integer', description: '1-based page number containing the quote.' },
+            char_start: {
+              type: 'integer',
+              description: 'Character offset where the quote starts, inside the cited page\'s advertised char range.',
+            },
+            char_end: {
+              type: 'integer',
+              description: 'Character offset where the quote ends (exclusive), inside the cited page\'s advertised char range.',
+            },
             directness: { type: 'string', enum: ['direct', 'circumstantial'] },
           },
-          required: ['element', 'statement', 'verbatim_quote', 'doc_id', 'page', 'directness'],
+          required: ['element', 'statement', 'verbatim_quote', 'doc_id', 'page', 'char_start', 'char_end', 'directness'],
         },
       },
     },
     required: ['facts'],
   };
+}
+
+/** Structural gate for the gateway: the tool input must carry a facts array. */
+export function extractionToolInputWellFormed(input: unknown): boolean {
+  return !!input && typeof input === 'object' && Array.isArray((input as { facts?: unknown }).facts);
 }
 
 export function buildExtractionSpec(docs: DeidentifiedDocument[]): GatewaySendSpec {
@@ -212,6 +233,8 @@ interface RawFact {
   verbatim_quote?: unknown;
   doc_id?: unknown;
   page?: unknown;
+  char_start?: unknown;
+  char_end?: unknown;
   directness?: unknown;
 }
 
@@ -314,6 +337,31 @@ export function validateExtraction(
         charStart = map[idx];
         charEnd = map[idx + foldedQuote.length - 1] + 1;
         notes.push(`${label}: whitespace-normalized match`);
+      }
+    }
+    // (d) OFFSET FALLBACK (prompt 1.4.0): quote could not be relocated, but
+    // the model's offsets sit inside its claimed page's advertised range —
+    // accept the fact with the ACTUAL document text at those offsets as its
+    // quote. Real text only; exact-span accuracy is unverified (noted).
+    if (charStart < 0) {
+      const s = raw.char_start;
+      const e = raw.char_end;
+      const validOffsets =
+        typeof s === 'number' && Number.isInteger(s) &&
+        typeof e === 'number' && Number.isInteger(e) &&
+        s >= 0 && e > s;
+      if (validOffsets && claimedPage <= ranges.length) {
+        const r = ranges[claimedPage - 1];
+        if ((s as number) >= r.start && (e as number) <= r.end) {
+          const span = (e as number) - (s as number);
+          if (span > QUOTE_MAX * 2) {
+            dropped.push({ element, reason: 'quote_too_long', detail: `${label}: offset span ${span} chars` });
+            return;
+          }
+          charStart = s as number;
+          charEnd = e as number;
+          notes.push(`${label}: offset-verified (quote not relocated)`);
+        }
       }
     }
     if (charStart < 0) {

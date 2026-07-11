@@ -140,7 +140,10 @@ export type EgressOutcome = 'sent' | 'blocked' | 'transport_error';
 export interface EgressLogEntry {
   ts: string;
   case_id: string;
-  /** 1-based attempt number within one sendThroughGateway call. */
+  /** Which egress door: Bedrock converse (default when absent) or an HTTPS GET
+   *  to an allowlisted research host (D5: CourtListener). */
+  kind?: 'converse' | 'http_get';
+  /** 1-based attempt number within one gateway call. */
   attempt: number;
   /** SHA-256 (hex) of the exact outbound Converse JSON string. */
   payload_sha256: string;
@@ -285,4 +288,90 @@ export interface CaseDeterminations {
   /** round(min((true*15+partial*8)/90*100, 100)) — mirrors WS7 computeViability. */
   viability_score: number;
   tier: 'strong' | 'solid' | 'long_shot';
+}
+
+// ─── D5: Case package (assembled FROM a stamped run) ─────────────────────────
+
+/** A verified case-law precedent (fetched via the gateway, cite-checked). */
+export interface VerifiedPrecedent {
+  case_name: string;
+  citation: string;
+  court: string;
+  /** One-line holding/relevance summary. */
+  relevance: string;
+  /** CourtListener opinion cluster id, for provenance. */
+  cluster_id?: number;
+  /** How the cite was confirmed: 'courtlistener' (live) or 'fallback' (KB). */
+  source: 'courtlistener' | 'fallback';
+}
+
+export interface StatuteRanking {
+  id: string;
+  name: string;
+  citation: string;
+  tier: 'primary' | 'secondary' | 'possible';
+  score: number;
+  /** Why it applies / what gates it passed. */
+  applicability: string[];
+  fee_shifting: boolean;
+  /** Set for KB entries not yet cleared by counsel. */
+  attorney_review_pending?: boolean;
+  precedents: VerifiedPrecedent[];
+}
+
+/** Citation chip surfaced next to a scorecard element — resolvable to the artifact. */
+export interface CitationChip {
+  doc_id: string;
+  page: number;
+  char_start: number;
+  char_end: number;
+}
+
+export interface ScorecardRow {
+  element: ElementKey;
+  score: 'true' | 'partial' | 'false';
+  basis: string;
+  citation: CitationChip | null;
+  /** True for the five merit elements (evidence_quality is the sixth). */
+  is_merit: boolean;
+}
+
+/**
+ * The canonical assembled package. Built deterministically from a stamped
+ * run's artifacts (+ pre-verified case law). De-identified throughout; lives
+ * OUTSIDE the repo, in the run dir. `generated_at` is the only volatile field.
+ */
+export interface CasePackageV2 {
+  schema_version: 'package@1';
+  template_version: string;
+  case_id: string;
+  /** Provenance back to the exact stamped record it was assembled from. */
+  source_run: {
+    cold_record_sha256: string;
+    extraction_payload_sha256: string;
+    model_id: string;
+    prompt_ref: string;
+    rubric_version: string;
+  };
+  tier: 'strong' | 'solid' | 'long_shot';
+  viability_score: number;
+  /** Honest-presentation: non-empty when any merit element is false/partial. */
+  risk_banner: string | null;
+  situation_summary: string;
+  scorecard: ScorecardRow[];
+  statutes: StatuteRanking[];
+  context_assumptions: string[];
+  damages: {
+    calculable: 'true' | 'partial' | 'false';
+    basis: string;
+    figures_on_record: string[];
+    fee_shifting_statutes: string[];
+    note: string;
+  };
+  arguing_points: string[];
+  risk_flags: { text: string; severity: 'high' | 'medium' | 'low' }[];
+  evidence_inventory: { have: string[]; missing: string[]; obtainable: string[] };
+  recommended_options: { label: string; description: string }[];
+  disclaimer: string;
+  generated_at: string;
 }

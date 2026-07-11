@@ -203,6 +203,16 @@ export interface GatewayOptions {
   exec?: ExecLike;
   sleep?: (ms: number) => Promise<void>;
   maxAttempts?: number;
+  /**
+   * Optional STRUCTURAL check on the forced tool call's input, run before the
+   * gateway accepts a response. Return false for a malformed shape (e.g. the
+   * expected array key is missing) to have the gateway treat it as a
+   * response-shape error and retry the identical, re-scanned payload — this
+   * catches rare truncated/garbled tool responses on very large payloads
+   * without the gateway knowing anything domain-specific. Do NOT use it to
+   * reject legitimately-empty-but-well-formed output.
+   */
+  validateToolInput?: (input: unknown) => boolean;
 }
 
 export interface GatewayResponse {
@@ -220,6 +230,15 @@ export interface GatewayResponse {
 export interface ScanSurface {
   name: ScanHit['surface'];
   text: string;
+  /**
+   * Run the policy-v1 PII detectors on this surface (default true). Set false
+   * only for a surface that is itself a fixed, non-case artifact whose own
+   * structure would self-trip a detector — e.g. our constant case-law request
+   * URL, which the URL detector flags because it is a URL. The token-map pass
+   * ALWAYS runs on every surface regardless, so a smuggled raw value anywhere
+   * in the surface is still caught.
+   */
+  detectors?: boolean;
 }
 
 /**
@@ -279,6 +298,7 @@ export function verifyPayloadClean(
     }
 
     // (b) detector pass — the exact redact-tokenize detector set, seed-armed.
+    if (surface.detectors === false) continue;
     const byDetector = new Map<string, { category: TokenCategory; note?: string; count: number }>();
     for (const m of detectPii(surface.text, caseSeed)) {
       const key = `${m.category}|${m.note ?? ''}`;
@@ -525,6 +545,27 @@ export async function sendThroughGateway(
       );
     }
 
+    const toolInput = toolUses[0].toolUse!.input;
+    // Structural shape check (retryable): a garbled/truncated tool response on
+    // a very large payload can arrive as a well-formed tool_use whose input is
+    // missing the expected structure. Retry the identical, re-scanned payload.
+    if (opts.validateToolInput && !opts.validateToolInput(toolInput)) {
+      appendEgressLog(opts.dataDir, {
+        ts: now().toISOString(),
+        ...logBase,
+        attempt,
+        outcome: 'transport_error',
+        error_class: 'response_shape',
+        stop_reason,
+        latency_ms,
+      });
+      if (attempt < maxAttempts) {
+        await sleep(BACKOFF_MS[Math.min(attempt - 1, BACKOFF_MS.length - 1)]);
+        continue;
+      }
+      throw new EgressResponseError('tool input failed the caller structural check after retries');
+    }
+
     const usage = {
       input_tokens: parsed.usage?.inputTokens ?? 0,
       output_tokens: parsed.usage?.outputTokens ?? 0,
@@ -541,7 +582,7 @@ export async function sendThroughGateway(
     });
 
     return {
-      tool_input: toolUses[0].toolUse!.input,
+      tool_input: toolInput,
       stop_reason,
       usage,
       payload_sha256: payloadSha256,
@@ -551,5 +592,194 @@ export async function sendThroughGateway(
   }
 
   // Unreachable: every path above returns or throws.
+  throw new EgressTransportError('unknown', 'retry loop exhausted unexpectedly');
+}
+
+// ─── CourtListener egress (D5) — second door, same fail-closed rules ─────────
+//
+// Case-law lookups leave the Mini ONLY through here. The host is pinned to a
+// constant (callers supply params, never a URL), queries are built by callers
+// from statute/doctrine terms ONLY — and are scanned fail-closed anyway, per
+// attempt, exactly like Bedrock payloads. Transport is the first-party
+// /usr/bin/curl binary (same trust pattern as `security`/`textutil`/aws),
+// HTTPS-only, GET-only. Every attempt is logged (kind: "http_get",
+// hashes/metadata only).
+
+const COURTLISTENER_HOST = 'www.courtlistener.com';
+const COURTLISTENER_SEARCH_PATH = '/api/rest/v4/search/';
+const CURL_BIN = '/usr/bin/curl';
+const FETCH_PROMPT_REF = 'case-law-fetch@1.0.0';
+const FETCH_MODEL_ID = 'courtlistener/rest-v4';
+
+export interface CaseLawFetchOptions {
+  dataDir: string;
+  caseId: string;
+  tokenMap: TokenMap;
+  caseSeed?: CaseSeed;
+  now?: () => Date;
+  exec?: ExecLike;
+  sleep?: (ms: number) => Promise<void>;
+  maxAttempts?: number;
+}
+
+export interface CaseLawFetchResponse {
+  body: unknown;
+  url_sha256: string;
+  http_status: number;
+  attempts: number;
+}
+
+/** Deterministic query string: keys sorted, standard URL encoding. */
+function buildSearchUrl(params: Record<string, string>): string {
+  const search = new URLSearchParams(
+    Object.keys(params)
+      .sort()
+      .map((k) => [k, params[k]] as [string, string])
+  );
+  return `https://${COURTLISTENER_HOST}${COURTLISTENER_SEARCH_PATH}?${search.toString()}`;
+}
+
+function curlArgs(url: string): string[] {
+  return [
+    '-sS',
+    '--proto',
+    '=https',
+    '--max-time',
+    '30',
+    '-H',
+    'Accept: application/json',
+    '-H',
+    'User-Agent: wronged-secure-pipeline/1.0',
+    '-w',
+    '\n%{http_code}',
+    '--url',
+    url,
+  ];
+}
+
+/**
+ * Fail-closed case-law search. A5 sequence per attempt: RE-SCAN the exact URL
+ * and every raw param value → blocked: alert + log + throw (zero bytes sent)
+ * → clean: one curl GET → log outcome. Bounded fixed-backoff retries for
+ * timeout/throttle/server classes only.
+ */
+export async function searchCaseLaw(
+  params: Record<string, string>,
+  opts: CaseLawFetchOptions
+): Promise<CaseLawFetchResponse> {
+  const now = opts.now ?? (() => new Date());
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const exec = opts.exec ?? makeDefaultExec(join(caseDir(opts.dataDir, opts.caseId), 'tmp'));
+  const maxAttempts = opts.maxAttempts ?? MAX_ATTEMPTS;
+
+  const url = buildSearchUrl(params);
+  const urlSha256 = createHash('sha256').update(url).digest('hex');
+  const logBase = {
+    case_id: opts.caseId,
+    kind: 'http_get' as const,
+    payload_sha256: urlSha256,
+    model_id: FETCH_MODEL_ID,
+    prompt_ref: FETCH_PROMPT_REF,
+  };
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    // Fail closed: token-map scan over the FULL URL (a smuggled raw value
+    // anywhere is caught); detector scan over the caller's raw param VALUES
+    // only (the URL is our fixed endpoint — the URL detector would otherwise
+    // self-trip on it).
+    const scan = verifyPayloadClean(
+      [
+        { name: 'payload-json', text: url, detectors: false },
+        { name: 'user', text: Object.values(params).join('\n') },
+      ],
+      opts.tokenMap,
+      opts.caseSeed
+    );
+    if (!scan.clean) {
+      const ts = now().toISOString();
+      const alertPath = writeBlockAlert(opts.dataDir, {
+        ts,
+        case_id: opts.caseId,
+        prompt_ref: FETCH_PROMPT_REF,
+        payload_sha256: urlSha256,
+        hits: scan.hits,
+        action: 'blocked',
+        note: 'zero bytes egressed; investigate before retrying',
+      });
+      appendEgressLog(opts.dataDir, {
+        ts,
+        ...logBase,
+        attempt,
+        outcome: 'blocked',
+        block_categories: summarizeHits(scan.hits),
+      });
+      throw new EgressBlockedError(scan.hits, alertPath);
+    }
+
+    const started = now().getTime();
+    const res = await exec(CURL_BIN, curlArgs(url), '', { PATH: '/usr/bin:/bin', HOME: process.env.HOME ?? '' });
+    const latency_ms = now().getTime() - started;
+
+    // curl -w appends the HTTP status as the final line.
+    const cut = res.stdout.lastIndexOf('\n');
+    const statusStr = cut >= 0 ? res.stdout.slice(cut + 1).trim() : '';
+    const bodyStr = cut >= 0 ? res.stdout.slice(0, cut) : res.stdout;
+    const http_status = /^\d{3}$/.test(statusStr) ? Number(statusStr) : 0;
+
+    const transportFailed = res.code !== 0 || http_status === 0;
+    const retryableHttp = http_status === 429 || http_status >= 500;
+    if (transportFailed || retryableHttp || http_status >= 400) {
+      const error_class: NonNullable<EgressLogEntry['error_class']> = transportFailed
+        ? res.code === 28
+          ? 'timeout'
+          : 'unknown'
+        : http_status === 429
+          ? 'throttle'
+          : http_status >= 500
+            ? 'server'
+            : 'client';
+      appendEgressLog(opts.dataDir, {
+        ts: now().toISOString(),
+        ...logBase,
+        attempt,
+        outcome: 'transport_error',
+        error_class,
+        latency_ms,
+      });
+      if (RETRYABLE.has(error_class) && attempt < maxAttempts) {
+        await sleep(BACKOFF_MS[Math.min(attempt - 1, BACKOFF_MS.length - 1)]);
+        continue;
+      }
+      throw new EgressTransportError(
+        error_class,
+        `case-law fetch failed (curl exit ${res.code}, http ${http_status}, class ${error_class}); url sha256 ${urlSha256.slice(0, 16)}…`
+      );
+    }
+
+    let body: unknown;
+    try {
+      body = JSON.parse(bodyStr);
+    } catch {
+      appendEgressLog(opts.dataDir, {
+        ts: now().toISOString(),
+        ...logBase,
+        attempt,
+        outcome: 'transport_error',
+        error_class: 'response_shape',
+        latency_ms,
+      });
+      throw new EgressResponseError('case-law response was not valid JSON');
+    }
+
+    appendEgressLog(opts.dataDir, {
+      ts: now().toISOString(),
+      ...logBase,
+      attempt,
+      outcome: 'sent',
+      latency_ms,
+    });
+    return { body, url_sha256: urlSha256, http_status, attempts: attempt };
+  }
+
   throw new EgressTransportError('unknown', 'retry loop exhausted unexpectedly');
 }

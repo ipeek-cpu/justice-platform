@@ -163,6 +163,11 @@ function buildToolSchema(docs: DeidentifiedDocument[]): object {
   };
 }
 
+/** Structural gate for the gateway: the tool input must carry a facts array. */
+export function extractionToolInputWellFormed(input: unknown): boolean {
+  return !!input && typeof input === 'object' && Array.isArray((input as { facts?: unknown }).facts);
+}
+
 export function buildExtractionSpec(docs: DeidentifiedDocument[]): GatewaySendSpec {
   return {
     system: SYSTEM_PROMPT,

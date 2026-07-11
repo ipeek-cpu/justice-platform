@@ -140,7 +140,10 @@ export type EgressOutcome = 'sent' | 'blocked' | 'transport_error';
 export interface EgressLogEntry {
   ts: string;
   case_id: string;
-  /** 1-based attempt number within one sendThroughGateway call. */
+  /** Which egress door: Bedrock converse (default when absent) or an HTTPS GET
+   *  to an allowlisted research host (D5: CourtListener). */
+  kind?: 'converse' | 'http_get';
+  /** 1-based attempt number within one gateway call. */
   attempt: number;
   /** SHA-256 (hex) of the exact outbound Converse JSON string. */
   payload_sha256: string;

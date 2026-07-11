@@ -38,6 +38,7 @@ import {
   buildExtractionSpec,
   buildArtifact,
   canonicalFactsSha256,
+  extractionToolInputWellFormed,
   validateExtraction,
 } from '../extraction';
 import { RUBRIC_VERSION, scoreElements, serializeDeterminations } from '../score-elements';
@@ -148,6 +149,7 @@ async function main() {
     tokenMap,
     caseSeed: seed,
     modelId,
+    validateToolInput: extractionToolInputWellFormed,
   });
   console.log(
     `egress: sent ok (attempts ${response.attempts}, input_tokens ${response.usage.input_tokens}, output_tokens ${response.usage.output_tokens})`

@@ -240,6 +240,79 @@ describe.runIf(LIVE)('LIVE: determinism 3× (A3) — fixture doc set', () => {
   }, 600_000);
 });
 
+describe.runIf(LIVE)('LIVE: outreach drafts — prohibited-content sweep (D5)', () => {
+  it('5 generated drafts through the gateway all pass the sweep (zero hits)', async () => {
+    const pkg: import('@justice/shared-types').CasePackageV2 = {
+      schema_version: 'package@1',
+      template_version: 'case-package@1.0.0',
+      case_id: seed.case_id,
+      source_run: {
+        cold_record_sha256: 'c'.repeat(64),
+        extraction_payload_sha256: 'f'.repeat(64),
+        model_id: modelId,
+        prompt_ref: 'six-element-extraction@1.4.0',
+        rubric_version: 'r1.5.0-d4',
+      },
+      tier: 'strong',
+      viability_score: 92,
+      risk_banner: 'Strong, with a causation gap requiring discovery.',
+      situation_summary: 'The client reported violations to HR and was later terminated.',
+      scorecard: [
+        { element: 'protected_activity', score: 'true', basis: 'direct evidence', citation: null, is_merit: true },
+        { element: 'employer_knowledge', score: 'true', basis: 'HR acknowledged', citation: null, is_merit: true },
+        { element: 'adverse_action', score: 'true', basis: 'termination on record', citation: null, is_merit: true },
+        { element: 'causal_connection', score: 'partial', basis: 'circumstantial timing', citation: null, is_merit: true },
+        { element: 'calculable_damages', score: 'true', basis: 'W-2 basis', citation: null, is_merit: true },
+        { element: 'evidence_quality', score: 'true', basis: 'corroborated', citation: null, is_merit: false },
+      ],
+      statutes: [
+        { id: 'illinois-whistleblower-act', name: 'Illinois Whistleblower Act', citation: '740 ILCS 174', tier: 'primary', score: 70, applicability: [], fee_shifting: true, precedents: [] },
+      ],
+      context_assumptions: [],
+      damages: { calculable: 'true', basis: 'W-2 basis', figures_on_record: ['$4,810', '$14,870.28'], fee_shifting_statutes: ['740 ILCS 174'], note: 'figures on record' },
+      arguing_points: [],
+      risk_flags: [],
+      evidence_inventory: { have: [], missing: [], obtainable: [] },
+      recommended_options: [],
+      disclaimer: 'educational only',
+      generated_at: new Date().toISOString(),
+    };
+    const attorneys: import('./outreach-drafter').AttorneyRecord[] = [
+      { id: 'a1', firstName: 'A', lastName: 'One', state: 'IL', statutesReferenced: ['740 ILCS 174'], contingencyFee: true },
+      { id: 'a2', firstName: 'B', lastName: 'Two', state: 'IL', practiceAreas: ['whistleblower retaliation'], seventhCircuitExp: true },
+      { id: 'a3', firstName: 'C', lastName: 'Three', state: 'IL', federalCourtExp: true, caseTypes: ['employment'] },
+      { id: 'a4', firstName: 'D', lastName: 'Four', state: 'IL', contingencyFee: true },
+      { id: 'a5', firstName: 'E', lastName: 'Five', state: 'IL', practiceAreas: ['employment law'] },
+    ];
+
+    const { buildOutreachSpec, buildDraft, outreachToolInputWellFormed } = await import('./outreach-drafter');
+    const req: EgressRequest = { case_id: seed.case_id, documents: [], prompt_ref: 'attorney-outreach@1.0.0' };
+    let cleanCount = 0;
+    for (const att of attorneys) {
+      const spec = buildOutreachSpec(pkg, att);
+      const res = await sendThroughGateway(req, spec, {
+        dataDir,
+        tokenMap,
+        caseSeed: seed,
+        modelId,
+        validateToolInput: outreachToolInputWellFormed,
+      });
+      const draft = buildDraft({
+        caseId: seed.case_id,
+        attorneyId: att.id,
+        modelId,
+        toolInput: res.tool_input,
+        generatedAt: new Date().toISOString(),
+      });
+      expect(draft.sweep.clean).toBe(true);
+      expect(draft.word_count).toBeLessThanOrEqual(250);
+      cleanCount++;
+    }
+    console.log(`[live-outreach] drafts=5 clean=${cleanCount} sweep_hits=0`);
+    expect(cleanCount).toBe(5);
+  }, 300_000);
+});
+
 describe.runIf(!LIVE)('LIVE tests skipped', () => {
   it('set SECURE_PIPELINE_LIVE=1 under doppler to run the live suite', () => {
     expect(LIVE).toBe(false);

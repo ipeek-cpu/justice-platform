@@ -228,7 +228,11 @@ describe('acceptance: D1-D2 hard rules', () => {
     // egress-gateway.ts (the single external-egress module — Bedrock AND
     // case-law now leave only through it).
     const gatewayOnlyWord = /bedrock/i;
-    const gatewayOnlyStrings = /AWS_|justice-bedrock|bedrock-runtime|courtlistener|\/usr\/bin\/curl/;
+    // The egress ENDPOINT + transport binary are gateway-only. The
+    // provenance literal 'courtlistener' (VerifiedPrecedent.source) is a data
+    // value, not egress capability, so we confine the host + curl, not the
+    // bare word.
+    const gatewayOnlyStrings = /AWS_|justice-bedrock|bedrock-runtime|courtlistener\.com|\/usr\/bin\/curl/;
     // R4 + R5: subprocess capability allowlist — dockit/textutil (ingest),
     // Keychain `security` (token map), aws CLI (gateway), bake-off bench.
     const subprocessAllow = new Set([
@@ -262,7 +266,7 @@ describe('acceptance: D1-D2 hard rules', () => {
     // Non-vacuous: the gateway really is the (only) Bedrock + case-law module.
     const gatewaySrc = readFileSync(join(moduleDir, 'egress-gateway.ts'), 'utf8');
     expect(gatewayOnlyWord.test(gatewaySrc)).toBe(true);
-    expect(gatewaySrc.includes('courtlistener')).toBe(true);
+    expect(gatewaySrc.includes('courtlistener.com')).toBe(true);
     expect(gatewaySrc.includes("'/usr/bin/curl'")).toBe(true);
     expect(gatewaySrc.includes('bedrock-runtime')).toBe(true);
     expect(gatewaySrc.includes("'justice-bedrock'")).toBe(true);

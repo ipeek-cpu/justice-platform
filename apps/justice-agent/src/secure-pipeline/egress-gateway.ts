@@ -12,8 +12,11 @@
 // Transport is the first-party AWS CLI (`aws bedrock-runtime converse`) spawned
 // as a subprocess — the same trust pattern as `security` (Keychain) and
 // `textutil`: zero third-party code inside this boundary, no in-process
-// network API anywhere in the secure-pipeline tree. The payload travels via
-// stdin (`file:///dev/stdin`), so it is never at rest on disk.
+// network API anywhere in the secure-pipeline tree. The payload travels via a
+// 0600 temp file inside the 0700 case dir, written only AFTER the fail-closed
+// scan passes and force-deleted in `finally` (macOS denies the CLI's re-open
+// of /dev/stdin under spawn — validated live — so at-rest exposure is bounded
+// and access-controlled instead of zero).
 //
 // Retries are OURS alone (AWS_MAX_ATTEMPTS=1): bounded, fixed backoff, and the
 // identical payload is RE-SCANNED before every attempt (A5).
@@ -29,7 +32,7 @@
 
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type {
   CaseSeed,
@@ -324,25 +327,47 @@ function summarizeHits(hits: ScanHit[]): string[] {
 
 // ─── transport ───────────────────────────────────────────────────────────────
 
-/** Spawns the aws CLI, payload via stdin — mirrors token-map's runSecurityStdin. */
-const defaultExec: ExecLike = (bin, args, stdin, env) =>
-  new Promise((resolve, reject) => {
-    if (!existsSync(bin)) {
-      reject(
-        new EgressConfigError(`aws CLI not found at ${bin} (override with SECURE_PIPELINE_AWS_CLI)`)
-      );
-      return;
-    }
-    const child = spawn(bin, [...args], { stdio: ['pipe', 'pipe', 'pipe'], env });
-    let stdout = '';
-    let stderr = '';
-    child.stdout.on('data', (d) => (stdout += d));
-    child.stderr.on('data', (d) => (stderr += d));
-    child.on('error', reject);
-    child.on('close', (code) => resolve({ stdout, stderr, code: code ?? 1 }));
-    child.stdin.write(stdin);
-    child.stdin.end();
-  });
+/** Monotonic suffix so concurrent attempts can never collide on a temp path. */
+let tmpCounter = 0;
+
+/**
+ * Spawns the aws CLI. The payload (already scanned) is handed over via a 0600
+ * temp file inside the given 0700 dir and force-deleted when the call ends —
+ * macOS returns EPERM when the CLI re-opens /dev/stdin under spawn, so a
+ * bounded, access-controlled at-rest window replaces the zero-at-rest ideal.
+ * The canonical 'file:///dev/stdin' placeholder in args is swapped for the
+ * real temp path here, so injected test fakes always see identical args.
+ */
+function makeDefaultExec(tmpDir: string): ExecLike {
+  return (bin, args, stdin, env) =>
+    new Promise((resolve, reject) => {
+      if (!existsSync(bin)) {
+        reject(
+          new EgressConfigError(`aws CLI not found at ${bin} (override with SECURE_PIPELINE_AWS_CLI)`)
+        );
+        return;
+      }
+      mkdirSync(tmpDir, { recursive: true, mode: 0o700 });
+      const tmpFile = join(tmpDir, `payload-${process.pid}-${tmpCounter++}.json`);
+      writeFileSync(tmpFile, stdin, { mode: 0o600 });
+      const cleanup = () => rmSync(tmpFile, { force: true });
+
+      const finalArgs = args.map((a) => (a === 'file:///dev/stdin' ? `file://${tmpFile}` : a));
+      const child = spawn(bin, finalArgs, { stdio: ['ignore', 'pipe', 'pipe'], env });
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', (d) => (stdout += d));
+      child.stderr.on('data', (d) => (stderr += d));
+      child.on('error', (err) => {
+        cleanup();
+        reject(err);
+      });
+      child.on('close', (code) => {
+        cleanup();
+        resolve({ stdout, stderr, code: code ?? 1 });
+      });
+    });
+}
 
 function classifyStderr(stderr: string): NonNullable<EgressLogEntry['error_class']> {
   if (/Throttling|TooManyRequests|Rate exceeded/i.test(stderr)) return 'throttle';
@@ -376,7 +401,8 @@ export async function sendThroughGateway(
 ): Promise<GatewayResponse> {
   const now = opts.now ?? (() => new Date());
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
-  const exec = opts.exec ?? defaultExec;
+  const exec =
+    opts.exec ?? makeDefaultExec(join(caseDir(opts.dataDir, request.case_id), 'tmp'));
   const maxAttempts = opts.maxAttempts ?? MAX_ATTEMPTS;
 
   // Assembled ONCE, fixed key order; this exact string is hashed, scanned and

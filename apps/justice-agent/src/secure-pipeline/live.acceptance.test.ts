@@ -16,8 +16,9 @@
 //      times. Zero bytes egress is proven client-side; the CloudWatch-absence
 //      cross-check runs via apps/justice-agent/scripts/verify-bedrock-cloudwatch.ts.
 //   3. Determinism 3× (A3): extraction + scoring on the fixture doc set three
-//      times → byte-identical determinations. Added once extraction.ts and
-//      score-elements.ts land; see that section's comment.
+//      times → byte-identical determinations.json content. Statement wording
+//      may vary at temperature 0 only if the provider is nondeterministic —
+//      the test prints distinct-count diagnostics (hashes only) on mismatch.
 //
 // Costs real (tiny) Bedrock invocations. Never run against real case folders —
 // fixtures only.
@@ -38,6 +39,14 @@ import {
   type ExecLike,
   type GatewaySendSpec,
 } from './egress-gateway';
+import {
+  buildArtifact,
+  buildEgressRequest,
+  buildExtractionSpec,
+  canonicalFactsSha256,
+  validateExtraction,
+} from './extraction';
+import { scoreElements, serializeDeterminations, type DocProvenance } from './score-elements';
 
 const LIVE = process.env.SECURE_PIPELINE_LIVE === '1';
 
@@ -155,6 +164,59 @@ describe.runIf(LIVE)('LIVE: gateway smoke + canary (fixtures only)', () => {
         `blocked=1 expected_cloudwatch_invocations_in_window=0`
     );
   }, 60_000);
+});
+
+describe.runIf(LIVE)('LIVE: determinism 3× (A3) — fixture doc set', () => {
+  it('extraction + scoring three times → byte-identical determinations', async () => {
+    // Same de-identified doc, same token map, same prompt: three independent
+    // model calls; the compared bytes are the serialized determinations.
+    const prov: DocProvenance[] = [
+      {
+        doc_id: deid.doc_id,
+        pages: [
+          {
+            doc_id: deid.doc_id,
+            page: 1,
+            char_start: 0,
+            char_end: deid.text.length,
+            extraction: 'native',
+          },
+        ],
+      },
+    ];
+
+    const determinationRuns: string[] = [];
+    const factsHashes: string[] = [];
+    const elementsOnly: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const req = buildEgressRequest(seed.case_id, [deid]);
+      const spec = buildExtractionSpec([deid]);
+      const res = await sendThroughGateway(req, spec, { dataDir, tokenMap, caseSeed: seed, modelId });
+      const validation = validateExtraction(res.tool_input, [deid]);
+      const artifact = buildArtifact({
+        caseId: seed.case_id,
+        response: res,
+        docs: [deid],
+        validation,
+        now: () => new Date(),
+      });
+      const det = scoreElements(artifact, prov);
+      determinationRuns.push(serializeDeterminations(det));
+      factsHashes.push(canonicalFactsSha256(validation.facts));
+      elementsOnly.push(JSON.stringify({ elements: det.elements, tier: det.tier }));
+    }
+
+    const distinctFull = new Set(determinationRuns).size;
+    const distinctFacts = new Set(factsHashes).size;
+    const distinctElements = new Set(elementsOnly).size;
+    console.log(
+      `[live-determinism] runs=3 distinct_determinations=${distinctFull} ` +
+        `distinct_facts_sha256=${distinctFacts} distinct_element_scores=${distinctElements}`
+    );
+
+    expect(distinctElements).toBe(1); // the A3 criterion: identical element determinations
+    expect(distinctFull).toBe(1); // strictest form: byte-identical files
+  }, 600_000);
 });
 
 describe.runIf(!LIVE)('LIVE tests skipped', () => {

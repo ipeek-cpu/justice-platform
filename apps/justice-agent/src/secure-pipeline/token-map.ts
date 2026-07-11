@@ -160,7 +160,7 @@ function decrypt(blob: Buffer, key: Buffer): Buffer {
 // categories are keyed on their digits; names are keyed case-insensitively on
 // collapsed whitespace.
 
-const DIGIT_KEYED: ReadonlySet<TokenCategory> = new Set(['SSN', 'EIN', 'PHONE', 'ACCT', 'DOB']);
+export const DIGIT_KEYED: ReadonlySet<TokenCategory> = new Set(['SSN', 'EIN', 'PHONE', 'ACCT', 'DOB']);
 
 export function canonicalValue(category: TokenCategory, value: string): string {
   if (DIGIT_KEYED.has(category)) return value.replace(/\D+/g, '');
@@ -262,6 +262,14 @@ export class TokenMap {
   /** All raw values (for the D3 gateway's fail-closed payload scan). On-Mini use only. */
   rawValues(): string[] {
     return this.state.entries.map((e) => e.value);
+  }
+
+  /**
+   * Entries for the D3 gateway scan: raw value plus its pseudonym/category so
+   * alerts and logs can reference the TOKEN, never the value. On-Mini use only.
+   */
+  scanEntries(): ReadonlyArray<Pick<TokenMapEntry, 'token' | 'category' | 'value'>> {
+    return this.state.entries.map(({ token, category, value }) => ({ token, category, value }));
   }
 
   entryCount(): number {

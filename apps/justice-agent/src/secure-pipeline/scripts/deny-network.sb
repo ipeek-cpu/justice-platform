@@ -1,0 +1,9 @@
+;; Airplane-test sandbox profile: allow everything EXCEPT network access.
+;; Unix-domain sockets stay allowed — they are local IPC (tsx's compile
+;; server, mach/XPC brokers), not a network path; every remote/inet socket
+;; operation is denied at the OS level (negative control in airplane-test.sh
+;; proves it on every run).
+(version 1)
+(allow default)
+(deny network*)
+(allow network* (local unix) (remote unix))

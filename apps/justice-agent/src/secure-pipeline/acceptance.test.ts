@@ -6,9 +6,13 @@
 //      both re-using the token map and from a cold start.
 //   4. OCR sanity (A7): the ugliest sample still yields recognizable dates
 //      and dollar amounts.
-//   5. No-network guard: nothing in the pipeline touches the network (D1–D2
-//      hard rule) — in-process trap + static import scan of the module.
-//   6. Egress gateway stub throws NOT_IMPLEMENTED.
+//   5. No-network guard: the local pipeline makes zero network calls
+//      (in-process trap), and a RECURSIVE static scan proves the egress
+//      gateway is the only module in the tree with any egress capability
+//      (single chokepoint, A5) — no in-process network API exists anywhere;
+//      the only transport is the aws CLI subprocess inside egress-gateway.ts.
+//      (Gateway behavior itself — fail-closed scan, logging, retries — is
+//      covered offline in egress-gateway.test.ts.)
 //
 // Assertions print counts / hashes / index labels only — never fixture values.
 
@@ -31,7 +35,9 @@ import {
 import { runSecurePipeline } from './pipeline';
 import { ingestFile } from './ingest-parse';
 import { staticKeyProvider } from './token-map';
-import { sendThroughGateway, EgressNotImplementedError } from './egress-gateway';
+import { buildArtifact, validateExtraction } from './extraction';
+import { scoreElements } from './score-elements';
+import type { GatewayResponse } from './egress-gateway';
 
 const KEY = staticKeyProvider(Buffer.alloc(32, 7));
 const CLOCK = () => new Date('2026-07-10T00:00:00.000Z');
@@ -161,7 +167,32 @@ describe('acceptance: D1-D2 hard rules', () => {
     https.get = trap('https.get') as never;
     try {
       const dataDir = mkdtempSync(join(tmpdir(), 'wsp-data-'));
-      await runOnce(allFiles(), dataDir);
+      const { result } = await runOnce(allFiles(), dataDir);
+
+      // The whole LOCAL path stays offline — extraction validation and
+      // scoring too (the gateway is the only door out, and it is not called).
+      const docs = result.documents.map((d) => d.deidentified);
+      const offlineResponse: GatewayResponse = {
+        tool_input: { facts: [] },
+        stop_reason: 'tool_use',
+        usage: { input_tokens: 0, output_tokens: 0 },
+        payload_sha256: '0'.repeat(64),
+        model_id: 'offline-trap',
+        attempts: 1,
+      };
+      const validation = validateExtraction(offlineResponse.tool_input, docs);
+      const determinations = scoreElements(
+        buildArtifact({
+          caseId: result.case_id,
+          response: offlineResponse,
+          docs,
+          validation,
+          now: CLOCK,
+        }),
+        result.documents.map((d) => ({ doc_id: d.custody.doc_id, pages: d.pages })),
+        docs
+      );
+      expect(determinations.tier).toBe('long_shot'); // empty extraction scores nothing
     } finally {
       globalThis.fetch = savedFetch;
       http.request = savedHttp.request;
@@ -172,18 +203,64 @@ describe('acceptance: D1-D2 hard rules', () => {
     expect(attempts).toEqual([]);
   }, 240_000);
 
-  it('secure-pipeline modules import no network-capable modules', () => {
+  it('single egress chokepoint: only the gateway has egress capability (recursive scan)', () => {
     const moduleDir = join(REPO_ROOT, 'apps/justice-agent/src/secure-pipeline');
-    const banned = /from\s+['"](?:node:)?(?:http|https|net|tls|dgram|dns)['"]|require\(['"](?:node:)?(?:http|https|net|tls|dgram|dns)['"]\)|@anthropic-ai|bedrock|fetch\(/;
-    const offenders = readdirSync(moduleDir)
-      .filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts') && f !== 'test-support.ts')
-      .filter((f) => banned.test(readFileSync(join(moduleDir, f), 'utf8')));
-    expect(offenders).toEqual([]);
-  });
+    const walk = (dir: string): string[] =>
+      readdirSync(dir, { withFileTypes: true })
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .flatMap((entry) => {
+          const full = join(dir, entry.name);
+          if (entry.isDirectory()) return walk(full);
+          return entry.name.endsWith('.ts') &&
+            !entry.name.endsWith('.test.ts') &&
+            entry.name !== 'test-support.ts'
+            ? [full]
+            : [];
+        });
 
-  it('egress gateway is a stub that fails closed', async () => {
-    await expect(
-      sendThroughGateway({ case_id: 'X', documents: [], prompt_ref: 'none' })
-    ).rejects.toBeInstanceOf(EgressNotImplementedError);
+    // R1: no in-process network import anywhere — not even the gateway
+    // (its only transport is the aws CLI subprocess).
+    const bannedImport =
+      /from\s+['"](?:node:)?(?:https?|http2|net|tls|dgram|dns|undici|axios|got|node-fetch|ws)['"]|require\(\s*['"](?:node:)?(?:https?|http2|net|tls|dgram|dns|undici|axios|got|node-fetch|ws)['"]\s*\)/;
+    // R2: no network-client strings anywhere.
+    const bannedString = /fetch\s*\(|@anthropic-ai|XMLHttpRequest|WebSocket/;
+    // R3 + R6: every Bedrock/AWS reference lives ONLY in egress-gateway.ts.
+    const gatewayOnlyWord = /bedrock/i;
+    const gatewayOnlyStrings = /AWS_|justice-bedrock|bedrock-runtime/;
+    // R4 + R5: subprocess capability allowlist — dockit/textutil (ingest),
+    // Keychain `security` (token map), aws CLI (gateway), bake-off bench.
+    const subprocessAllow = new Set([
+      'ingest-parse.ts',
+      'token-map.ts',
+      'egress-gateway.ts',
+      join('scripts', 'ocr-bakeoff.ts'),
+    ]);
+    const childProcImport =
+      /from\s+['"](?:node:)?child_process['"]|require\(\s*['"](?:node:)?child_process['"]\s*\)/;
+    // Bare call sites only — `(?<!\.)` keeps RegExp.prototype.exec() out of scope.
+    const execCall = /(?<!\.)\b(?:spawn|execFile|execFileSync|execSync|exec|fork)\s*\(/;
+
+    const offenders: string[] = [];
+    for (const file of walk(moduleDir)) {
+      const src = readFileSync(file, 'utf8');
+      const rel = file.slice(moduleDir.length + 1);
+      const isGateway = rel === 'egress-gateway.ts';
+      if (bannedImport.test(src)) offenders.push(`${rel}: in-process network import`);
+      if (bannedString.test(src)) offenders.push(`${rel}: banned network-client string`);
+      if (!isGateway && (gatewayOnlyWord.test(src) || gatewayOnlyStrings.test(src))) {
+        offenders.push(`${rel}: bedrock/aws reference outside the gateway`);
+      }
+      if (!subprocessAllow.has(rel)) {
+        if (childProcImport.test(src)) offenders.push(`${rel}: child_process import`);
+        if (execCall.test(src)) offenders.push(`${rel}: subprocess call site`);
+      }
+    }
+    expect(offenders).toEqual([]);
+
+    // Non-vacuous: the gateway really is the (only) Bedrock module.
+    const gatewaySrc = readFileSync(join(moduleDir, 'egress-gateway.ts'), 'utf8');
+    expect(gatewayOnlyWord.test(gatewaySrc)).toBe(true);
+    expect(gatewaySrc.includes('bedrock-runtime')).toBe(true);
+    expect(gatewaySrc.includes("'justice-bedrock'")).toBe(true);
   });
 });

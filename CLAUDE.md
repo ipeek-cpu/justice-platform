@@ -45,6 +45,15 @@ Callers never see Wronged.ai or Justice — they only see the law firm brand.
 - Fallback: Hardcoded landmark cases per statute category (real citations only)
 - Never hallucinate case citations
 
+## Code Exploration — CodeGraph
+This repo is CodeGraph-indexed (`.codegraph/` at the root). Use CodeGraph BEFORE
+grep/find or bulk file reading when locating or understanding code:
+- MCP tool: `codegraph_explore` — pass `projectPath: /Users/justicewolf/Developer/justice-repo`
+  if the session did not start inside the repo. One call returns the relevant
+  symbols' verbatim line-numbered source plus the call paths between them.
+- Shell (always works): `codegraph explore "<symbol names or question>"` from the repo root.
+- After merges or large changes: `codegraph sync` (incremental) or `codegraph index` (full rebuild).
+
 ## Task Tracking — Beads
 Use `bd` (beads) for ALL task tracking. Never use markdown TODO files.
 

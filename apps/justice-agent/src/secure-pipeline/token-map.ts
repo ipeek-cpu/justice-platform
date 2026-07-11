@@ -160,7 +160,7 @@ function decrypt(blob: Buffer, key: Buffer): Buffer {
 // categories are keyed on their digits; names are keyed case-insensitively on
 // collapsed whitespace.
 
-const DIGIT_KEYED: ReadonlySet<TokenCategory> = new Set(['SSN', 'EIN', 'PHONE', 'ACCT', 'DOB']);
+export const DIGIT_KEYED: ReadonlySet<TokenCategory> = new Set(['SSN', 'EIN', 'PHONE', 'ACCT', 'DOB']);
 
 export function canonicalValue(category: TokenCategory, value: string): string {
   if (DIGIT_KEYED.has(category)) return value.replace(/\D+/g, '');

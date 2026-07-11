@@ -35,6 +35,9 @@ import {
 import { runSecurePipeline } from './pipeline';
 import { ingestFile } from './ingest-parse';
 import { staticKeyProvider } from './token-map';
+import { buildArtifact, validateExtraction } from './extraction';
+import { scoreElements } from './score-elements';
+import type { GatewayResponse } from './egress-gateway';
 
 const KEY = staticKeyProvider(Buffer.alloc(32, 7));
 const CLOCK = () => new Date('2026-07-10T00:00:00.000Z');
@@ -164,7 +167,31 @@ describe('acceptance: D1-D2 hard rules', () => {
     https.get = trap('https.get') as never;
     try {
       const dataDir = mkdtempSync(join(tmpdir(), 'wsp-data-'));
-      await runOnce(allFiles(), dataDir);
+      const { result } = await runOnce(allFiles(), dataDir);
+
+      // The whole LOCAL path stays offline — extraction validation and
+      // scoring too (the gateway is the only door out, and it is not called).
+      const docs = result.documents.map((d) => d.deidentified);
+      const offlineResponse: GatewayResponse = {
+        tool_input: { facts: [] },
+        stop_reason: 'tool_use',
+        usage: { input_tokens: 0, output_tokens: 0 },
+        payload_sha256: '0'.repeat(64),
+        model_id: 'offline-trap',
+        attempts: 1,
+      };
+      const validation = validateExtraction(offlineResponse.tool_input, docs);
+      const determinations = scoreElements(
+        buildArtifact({
+          caseId: result.case_id,
+          response: offlineResponse,
+          docs,
+          validation,
+          now: CLOCK,
+        }),
+        result.documents.map((d) => ({ doc_id: d.custody.doc_id, pages: d.pages }))
+      );
+      expect(determinations.tier).toBe('long_shot'); // empty extraction scores nothing
     } finally {
       globalThis.fetch = savedFetch;
       http.request = savedHttp.request;

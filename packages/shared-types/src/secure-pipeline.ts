@@ -127,3 +127,155 @@ export interface SecurePipelineResult {
     warnings: string[];
   }[];
 }
+
+// ─── D3: Egress (A5) ─────────────────────────────────────────────────────────
+
+export type EgressOutcome = 'sent' | 'blocked' | 'transport_error';
+
+/**
+ * One line per gateway ATTEMPT, appended to
+ * <dataDir>/cases/<case_id>/egress-log.jsonl. Hashes and metadata only —
+ * never payload content, never raw values.
+ */
+export interface EgressLogEntry {
+  ts: string;
+  case_id: string;
+  /** 1-based attempt number within one sendThroughGateway call. */
+  attempt: number;
+  /** SHA-256 (hex) of the exact outbound Converse JSON string. */
+  payload_sha256: string;
+  model_id: string;
+  prompt_ref: string;
+  outcome: EgressOutcome;
+  /** Blocked only: compact hit summary, e.g. ["token-map:CLAIMANT", "detector:SSN"]. */
+  block_categories?: string[];
+  error_class?: 'throttle' | 'server' | 'timeout' | 'auth' | 'client' | 'response_shape' | 'unknown';
+  /** Sent only: token accounting from the Converse usage block. */
+  input_tokens?: number;
+  output_tokens?: number;
+  stop_reason?: string;
+  latency_ms?: number;
+}
+
+/** A fail-closed scan hit. NEVER carries the matched text — token/category/counts only. */
+export interface ScanHit {
+  source: 'token-map' | 'detector';
+  category: TokenCategory;
+  /** Token-map hits: the pseudonym (e.g. "CLAIMANT_001"), never the value. */
+  token?: string;
+  /** Detector hits: detector note/name only. */
+  detector_note?: string;
+  /** Which scanned surface matched. */
+  surface: 'payload-json' | 'system' | 'user';
+  count: number;
+}
+
+/** Written to <dataDir>/cases/<case_id>/alerts/<ts>-egress-block.json (0600). */
+export interface EgressBlockAlert {
+  ts: string;
+  case_id: string;
+  prompt_ref: string;
+  payload_sha256: string;
+  hits: ScanHit[];
+  action: 'blocked';
+  note: string;
+}
+
+// ─── D3: Extraction artifact ─────────────────────────────────────────────────
+
+export type MeritElement =
+  | 'protected_activity'
+  | 'employer_knowledge'
+  | 'adverse_action'
+  | 'causal_connection'
+  | 'calculable_damages';
+
+export type ElementKey = MeritElement | 'evidence_quality';
+
+export type FactDirectness = 'direct' | 'circumstantial';
+
+/**
+ * Where a fact comes from. char offsets are into the DE-IDENTIFIED text
+ * (<doc_id>.deid.txt), not the original — the deid text is the only surface
+ * the model ever saw and the only one we can verify against. Page numbers
+ * align 1:1 with original pages (redaction is per-page; form feeds preserved).
+ */
+export interface FactCitation {
+  doc_id: string;
+  /** 1-based, derived locally from '\f' positions — never trusted from the model. */
+  page: number;
+  /** Inclusive start offset into the deid document text. */
+  char_start: number;
+  /** Exclusive end offset into the deid document text. */
+  char_end: number;
+}
+
+/** A model-extracted fact whose quote was located verbatim in the deid text. */
+export interface VerifiedFact {
+  element: ElementKey;
+  /** Model's one-line paraphrase. Never used for scoring decisions. */
+  statement: string;
+  /** Verbatim substring of the deid text at the citation offsets. */
+  quote: string;
+  directness: FactDirectness;
+  citation: FactCitation;
+}
+
+/** A model-returned fact rejected by the validator (fail-conservative). */
+export interface DroppedFact {
+  element?: string;
+  reason:
+    | 'schema_violation'
+    | 'unknown_doc_id'
+    | 'quote_not_found'
+    | 'quote_too_long'
+    | 'statement_too_long'
+    | 'duplicate';
+  /** Indexes/lengths only — never document content. */
+  detail: string;
+}
+
+/** Full per-run extraction record. Stored OUTSIDE the repo, in the run dir. */
+export interface ExtractionArtifact {
+  schema_version: 'extraction@1';
+  case_id: string;
+  model_id: string;
+  prompt_ref: string;
+  input_docs: { doc_id: string; deid_sha256: string; pages: number }[];
+  payload_sha256: string;
+  facts: VerifiedFact[];
+  dropped: DroppedFact[];
+  validation_notes: string[];
+  usage: { input_tokens: number; output_tokens: number };
+  stop_reason: string;
+  /** Volatile — the artifact is NOT the determinism-compared file. */
+  created_at: string;
+}
+
+// ─── D4: Determinations ──────────────────────────────────────────────────────
+
+export interface ElementDetermination {
+  score: 'true' | 'partial' | 'false';
+  /** One-line deterministic template — counts and citation refs, no free prose. */
+  basis: string;
+  citation: FactCitation | null;
+}
+
+/**
+ * The determinism-compared output: byte-identical across runs of the same doc
+ * set. NO timestamps; key order is construction order (fixed ELEMENT_ORDER).
+ */
+export interface CaseDeterminations {
+  schema_version: 'determinations@1';
+  rubric_version: string;
+  case_id: string;
+  extraction_payload_sha256: string;
+  /** SHA-256 of the canonical JSON of facts[] — ties determinations to the artifact. */
+  facts_sha256: string;
+  elements: Record<ElementKey, ElementDetermination>;
+  true_count: number;
+  partial_count: number;
+  /** round(min((true*15+partial*8)/90*100, 100)) — mirrors WS7 computeViability. */
+  viability_score: number;
+  tier: 'strong' | 'solid' | 'long_shot';
+}

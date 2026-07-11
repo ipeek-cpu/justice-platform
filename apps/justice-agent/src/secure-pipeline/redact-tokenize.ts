@@ -97,7 +97,7 @@ const ADDRESS_RE = new RegExp(
   'g'
 );
 
-interface DetectorMatch {
+export interface DetectorMatch {
   start: number;
   end: number;
   category: TokenCategory;
@@ -105,7 +105,7 @@ interface DetectorMatch {
   note?: string;
 }
 
-type Detector = (pageText: string) => DetectorMatch[];
+export type Detector = (pageText: string) => DetectorMatch[];
 
 function scan(re: RegExp, text: string, onMatch: (m: RegExpExecArray) => DetectorMatch | null): DetectorMatch[] {
   const out: DetectorMatch[] = [];
@@ -294,6 +294,44 @@ function detectNames(dictionary: NameEntry[]): Detector {
   };
 }
 
+// ─── pure detector API (D3) ──────────────────────────────────────────────────
+//
+// The egress gateway re-scans every outbound payload with the exact policy-v1
+// detector set (A5). These entry points are pure and never touch a TokenMap.
+
+/**
+ * The fixed, ordered policy-v1 detector set. With a seed, includes the
+ * case-seeded name detectors (CLAIMANT/EMPLOYER/WITNESS variants); without
+ * one, the eight structural detectors only. Index = overlap priority — this
+ * is the SAME array the Redactor uses, so gateway scans and redaction can
+ * never drift apart.
+ */
+export function buildDetectors(seed?: CaseSeed): { detector: Detector; priority: number }[] {
+  const ordered: Detector[] = [
+    detectUrl,
+    detectEmail,
+    detectAddress,
+    detectSsn,
+    detectEin,
+    detectPhone,
+    detectDob,
+    detectAccount,
+    ...(seed ? [detectNames(buildNameDictionary(seed))] : []),
+  ];
+  return ordered.map((detector, priority) => ({ detector, priority }));
+}
+
+/**
+ * Pure, non-mutating scan: runs the policy-v1 detectors over a flat string
+ * (no page splitting) and returns every match. Any match means the text is
+ * not clean — callers need no overlap resolution.
+ */
+export function detectPii(text: string, seed?: CaseSeed): DetectorMatch[] {
+  const out: DetectorMatch[] = [];
+  for (const { detector } of buildDetectors(seed)) out.push(...detector(text));
+  return out;
+}
+
 // ─── overlap resolution + replacement ────────────────────────────────────────
 
 function resolveOverlaps(spans: Span[]): Span[] {
@@ -334,18 +372,7 @@ export class Redactor {
     this.now = opts.now ?? (() => new Date());
 
     // Fixed detector order = deterministic overlap priority (A3).
-    const ordered: Detector[] = [
-      detectUrl,
-      detectEmail,
-      detectAddress,
-      detectSsn,
-      detectEin,
-      detectPhone,
-      detectDob,
-      detectAccount,
-      detectNames(buildNameDictionary(seed)),
-    ];
-    this.detectors = ordered.map((detector, priority) => ({ detector, priority }));
+    this.detectors = buildDetectors(seed);
 
     // Pre-register role tokens in seed order → stable numbering (A3).
     this.tokenMap.tokenFor('CLAIMANT', seed.claimant_names[0]);

@@ -264,6 +264,14 @@ export class TokenMap {
     return this.state.entries.map((e) => e.value);
   }
 
+  /**
+   * Entries for the D3 gateway scan: raw value plus its pseudonym/category so
+   * alerts and logs can reference the TOKEN, never the value. On-Mini use only.
+   */
+  scanEntries(): ReadonlyArray<Pick<TokenMapEntry, 'token' | 'category' | 'value'>> {
+    return this.state.entries.map(({ token, category, value }) => ({ token, category, value }));
+  }
+
   entryCount(): number {
     return this.state.entries.length;
   }
